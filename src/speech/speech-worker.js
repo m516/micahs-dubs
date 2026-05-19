@@ -26,10 +26,15 @@ import { env, AutoProcessor, AutoModelForCTC, pipeline } from '@huggingface/tran
 const CTC_MODEL_ID = 'Xenova/wav2vec2-base-960h';
 const ASR_MODEL_ID = 'Xenova/whisper-base.en';
 
+// Vite serves public/ under the app's base path (import.meta.env.BASE_URL —
+// '/' in dev, '/dubs/' in the deployed build). Anchor the vendored model and
+// ORT URLs to it so they resolve no matter what base the app is published at.
+const BASE = import.meta.env.BASE_URL;
+
 // --- Force fully-local asset resolution -------------------------------------
 env.allowRemoteModels = false;          // never hit the HuggingFace Hub
 env.allowLocalModels = true;
-env.localModelPath = '/models/';        // -> /models/<repo>/
+env.localModelPath = `${BASE}models/`;  // -> <base>models/<repo>/
 
 // Multi-threaded WASM needs SharedArrayBuffer, which needs cross-origin
 // isolation (the COOP/COEP headers set in vite.config.js). When isolated, use
@@ -46,10 +51,10 @@ env.backends.onnx.wasm.numThreads = globalThis.crossOriginIsolated
 const isSafari = /^((?!chrome|android).)*safari/i.test(
   (typeof navigator !== 'undefined' && navigator.userAgent) || '');
 env.backends.onnx.wasm.wasmPaths = isSafari
-  ? { mjs: '/ort/ort-wasm-simd-threaded.mjs',
-      wasm: '/ort/ort-wasm-simd-threaded.wasm' }
-  : { mjs: '/ort/ort-wasm-simd-threaded.asyncify.mjs',
-      wasm: '/ort/ort-wasm-simd-threaded.asyncify.wasm' };
+  ? { mjs: `${BASE}ort/ort-wasm-simd-threaded.mjs`,
+      wasm: `${BASE}ort/ort-wasm-simd-threaded.wasm` }
+  : { mjs: `${BASE}ort/ort-wasm-simd-threaded.asyncify.mjs`,
+      wasm: `${BASE}ort/ort-wasm-simd-threaded.asyncify.wasm` };
 
 // --- Lazy, cached model loads -----------------------------------------------
 // Each model loads at most once; the promise is cached and reused.

@@ -41,6 +41,11 @@
   html, body, #root {
     background: #0a0a0a;
     color: #e7e5e4;
+    /* The app is a fixed h-screen layout that manages its own scrolling
+       panes — the document itself must never scroll. This kills the
+       transient horizontal scrollbar a wide child could otherwise trigger. */
+    overflow: hidden;
+    height: 100%;
   }
   body { margin: 0; }
   :root {

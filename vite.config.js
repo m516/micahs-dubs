@@ -30,7 +30,12 @@ const crossOriginIsolation = {
 // All dependencies are installed into node_modules and bundled by Vite (or
 // vendored under public/ — see scripts/fetch-speech-assets.mjs). Nothing is
 // loaded from a CDN at runtime.
+//
+// base: the app is published under the `/dubs/` path (S3/CloudFront + Pages).
+// The speech worker reads import.meta.env.BASE_URL so its model + ORT URLs
+// stay correct under that prefix.
 export default defineConfig({
+  base: '/dubs/',
   plugins: [react(), tailwindcss(), stripOrphanOrtWasm],
   server: { headers: crossOriginIsolation },
   preview: { headers: crossOriginIsolation },

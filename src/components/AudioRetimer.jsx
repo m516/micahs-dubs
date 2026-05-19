@@ -1,27 +1,23 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Play, Pause, Square, Upload, Download, Trash2, Zap, Music, Crosshair,
-  Magnet, Loader2, Plus, Volume2, VolumeX, Activity, Settings, RefreshCw,
+  Magnet, Loader2, Plus, Volume2, Activity, Settings, RefreshCw,
   Link as LinkIcon, X
 } from 'lucide-react';
 import { localEmissionProvider, localTranscriber } from '../speech/speechProvider.js';
 import {
   WAV2VEC2_VOCAB, forcedAlign, tokenizeTranscript, tokenSpansToWords,
-  snapWordsToOnsets, runAutoAlign, wordStartsInRange, syllableStartsInRange,
+  snapWordsToOnsets, runAutoAlign, syllableStartsInRange,
   handleAnchorsInRange,
 } from '../ctc/alignment.js';
 import {
-  fftInPlace, ifftInPlace, TWO_PI, wrapPi, hannWindow, makePCHIP,
-  findPeaksProminence, rectifiedLowpassedEnvelope, estimateSyllableRate,
-  detectEnvelopePeaksFromMono, detectThetaPeaksFromMono, detectOnsetPeaksFromMono,
-  wordLabelsToSnapEvents, computeSnapTrack, onsetEnvelope, subtractLocalMean,
-  autocorrelate, detectTempo, toMono, SUMMARY_BIN, computeSummary, synthesiseTick,
-  makeMetronome, beatTimesInRange, WAV_FORMATS, encodeWAVAtDepth, encodeWAV, buildTimeMap,
+  computeSnapTrack, detectTempo, toMono, SUMMARY_BIN, computeSummary,
+  makeMetronome, beatTimesInRange, WAV_FORMATS, encodeWAVAtDepth, buildTimeMap,
   phaseVocodeMono, decodeMediaFile, encodeWebMOpus,
 } from '../audio/dsp.js';
 
 /* ============================================================================
-   AUDIO RETIMER v2 — sequencer-based audio retiming
+   Micah's Dubs — sequencer-based audio retiming
    ----------------------------------------------------------------------------
    This file holds the React UI: the AudioRetimer component plus the canvas /
    panel components it composes. The non-UI logic lives in sibling modules:
@@ -152,26 +148,6 @@ function reconcileWords(newText, oldWords, startSec, endSec, snapEvents) {
   return distributeWords(newText, startSec, endSec, snapEvents);
 }
 
-// Build a SnapTrack from the current metronome state, over a time window.
-// Used so the metronome composes with cadence tracks during drags. Confidence
-// is 1.0 on beats, 0.6 on subdivisions — gives bars a visual hint of strength.
-function metronomeAsSnapTrack(metronome, startSec, endSec) {
-  if (!metronome.snap || !metronome.on || metronome.bpm <= 0) return null;
-  const sub = Math.max(1, metronome.subdivisions || 1);
-  const period = (60 / metronome.bpm) / sub;
-  if (period <= 0) return null;
-  const events = [];
-  // Quantize start to first sub-beat >= startSec
-  const k0 = Math.ceil((startSec - metronome.offsetSec) / period);
-  for (let k = k0; ; k++) {
-    const t = metronome.offsetSec + k * period;
-    if (t > endSec) break;
-    if (t < 0) continue;
-    events.push({ t, c: (k % sub) === 0 ? 1.0 : 0.6 });
-  }
-  return { method: 'metronome', events, fSyl: null };
-}
-
 const CLIP_COLORS = [
   '#fbbf24', '#22d3ee', '#a78bfa', '#34d399', '#fb7185',
   '#f472b6', '#facc15', '#60a5fa', '#fb923c', '#4ade80',
@@ -285,7 +261,7 @@ function Modal({ title, onClose, children }) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-3xl max-h-[85vh] overflow-y-auto bg-neutral-900 border border-neutral-700 shadow-2xl"
+        className="w-full max-w-3xl max-h-[85vh] overflow-y-auto overflow-x-hidden bg-neutral-900 border border-neutral-700 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-3 py-2 border-b border-neutral-800 sticky top-0 bg-neutral-900">
@@ -436,20 +412,18 @@ function useViewport(wrapperRef, view, setView, durationLimit) {
 function WaveformCanvas({
   summary, color, height, view, setView, durationLimit, playheadSec, durationSec,
   selectionStart, selectionEnd, clips, selectedClipId, onClipClick,
-  onMouseDown, onMouseMove, onMouseUp, onMouseLeave, onWheel,
+  onMouseDown, onMouseMove, onMouseUp, onMouseLeave,
   // edit-on-source props (optional). When focusedClip is provided, the canvas
   // grows draggable boundary handles. Handles live on the clip (sourceTimes);
   // dragging t_i in the source view updates clip.sourceTimes via
   // onTimeHandleSourceDrag, which affects every instance of the clip.
-  focusedClip, editableInstance,
-  onClipBoundaryDrag, onTimeHandleDrag, onAddTimeHandle, onRemoveTimeHandle,
+  focusedClip,
+  onClipBoundaryDrag,
   onTimeHandleSourceDrag, onRemoveTimeHandleFromClip,
   onEditEnd,
-  // New gesture-model callbacks (input pane):
-  //   onAddHandleToClip(clipId, sourceTime) — plain click inside a clip
-  //   onDuplicateClip(clipId) — shift+click on a clip
-  //   onPlayClip(clipId) — fired on plain click for the click-to-play behavior
-  onAddHandleToClip, onDuplicateClip, onPlayClip,
+  // Gesture-model callbacks (input pane): shift+click duplicates a clip,
+  // plain click previews it.
+  onDuplicateClip, onPlayClip,
   // Cadence snap track: { method, events: [{t, c}], fSyl }. When provided,
   // event times render as vertical bars (alpha = c). Source-coordinate drags
   // (clip boundaries, t_i lines) snap to the nearest bar within 1/(2·f_syl)
@@ -614,7 +588,7 @@ function WaveformCanvas({
     e.stopPropagation();
     const startX = e.clientX, startY = e.clientY;
     const move = (ev) => onMove(ev.clientX - startX, ev.clientY - startY);
-    const up = (ev) => {
+    const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
       onEnd && onEnd();
@@ -924,10 +898,10 @@ function WaveformCanvas({
 
 function InstanceBlock({
   inst, clip, src, instances, clips,
-  blockLeft, blockWidth, blockHeight,
+  blockLeft, blockWidth, blockHeight, blockTop = 4,
   isSelected, isFocused,
   onMouseDownBody, onMouseDownResize, onClick,
-  onTimeHandleDrag, onAddTimeHandle, onRemoveTimeHandle, onEditEnd,
+  onTimeHandleDrag, onRemoveTimeHandle, onEditEnd,
   // Optional: snap function (absolute target-seconds → snapped). When set,
   // dragging a handle in the sequencer rounds to the nearest sub-beat.
   snap,
@@ -1009,13 +983,13 @@ function InstanceBlock({
     window.addEventListener('mouseup', up);
   };
 
-  const ds = clip.sourceEnd - clip.sourceStart;
   const dt = inst.targetDuration;
 
   return (
     <div
-      className="absolute top-4 cursor-grab active:cursor-grabbing"
+      className="absolute cursor-grab active:cursor-grabbing"
       style={{
+        top: `${blockTop}px`,
         left: `${blockLeft}px`,
         width: `${blockWidth}px`,
         height: `${blockHeight}px`,
@@ -1142,9 +1116,9 @@ function InstanceBlock({
    ============================================================================ */
 
 function Sequencer({
-  totalDuration, view, setView, durationLimit, instances, clips, sources,
+  view, setView, durationLimit, instances, clips, sources,
   selectedInstanceIds, selectedInstanceId, setSelectedInstanceId,
-  metronome, playheadSec, onInstanceMove, onInstanceResize, onInstanceDelete, onInstanceDuplicate,
+  metronome, playheadSec, onInstanceMove, onInstanceResize, onInstanceDuplicate,
   onMouseDown, onMouseMove, onMouseUp, onMouseLeave, onWheel,
   onDropClip, height = 120,
   onTimeHandleDrag, onAddTimeHandle, onRemoveTimeHandle, onEditEnd,
@@ -1324,11 +1298,37 @@ function Sequencer({
     onDropClip(clipId, Math.max(0, snap(t)));
   };
 
+  // Lane assignment — overlapping instances are stacked onto separate rows so
+  // they never share on-screen pixels. Greedy interval colouring: walk the
+  // instances start-sorted, drop each into the lowest lane whose previous
+  // item has already ended.
+  //
+  // Lanes are FROZEN while a drag is in progress (laneRef) and only recomputed
+  // once the drag settles — so a dragged item never jumps across rows mid-drag.
+  const LANE_H = 46;
+  const laneRef = useRef({ laneOf: {}, laneCount: 1 });
+  if (!dragInfo) {
+    const sorted = [...instances].sort((a, b) => a.targetStart - b.targetStart);
+    const laneEnds = [];
+    const lanes = {};
+    for (const inst of sorted) {
+      const start = inst.targetStart;
+      const end = inst.targetStart + inst.targetDuration;
+      let lane = laneEnds.findIndex(e => e <= start + 1e-6);
+      if (lane === -1) lane = laneEnds.length;
+      laneEnds[lane] = end;
+      lanes[inst.id] = lane;
+    }
+    laneRef.current = { laneOf: lanes, laneCount: Math.max(1, laneEnds.length) };
+  }
+  const { laneOf, laneCount } = laneRef.current;
+  const laneAreaHeight = 8 + laneCount * LANE_H;
+
   return (
     <div
       ref={wrapperRef}
       className="relative w-full bg-neutral-950 border border-neutral-800 overflow-hidden"
-      style={{ height }}
+      style={{ height: Math.max(height, laneAreaHeight) }}
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
@@ -1379,7 +1379,9 @@ function Sequencer({
         if (x1 < -50 || x0 > pxWidth + 50) return null;
         const blockLeft = x0;
         const blockWidth = Math.max(8, x1 - x0);
-        const blockHeight = height - 8;
+        const lane = laneOf[inst.id] || 0;
+        const blockTop = 4 + lane * LANE_H;
+        const blockHeight = LANE_H - 8;
         return (
           <InstanceBlock
             key={inst.id}
@@ -1391,6 +1393,7 @@ function Sequencer({
             blockLeft={blockLeft}
             blockWidth={blockWidth}
             blockHeight={blockHeight}
+            blockTop={blockTop}
             isSelected={selectedInstanceIds ? selectedInstanceIds.includes(inst.id) : inst.id === selectedInstanceId}
             isFocused={inst.id === selectedInstanceId}
             onMouseDownBody={(e, i) => onInstanceMouseDown(e, i, 'move')}
@@ -1424,7 +1427,7 @@ function Sequencer({
    RULER — time-axis ticks
    ============================================================================ */
 
-function Ruler({ view, durationSec }) {
+function Ruler({ view }) {
   const wrapperRef = useRef(null);
   const [pxWidth, setPxWidth] = useState(800);
   useEffect(() => {
@@ -1468,7 +1471,7 @@ function Ruler({ view, durationSec }) {
    CLIP PALETTE — list of defined clips, draggable to sequencer
    ============================================================================ */
 
-function ClipPalette({ clips, selectedClipId, onSelect, onRename, onDelete, onChangeVolume, sources, onPreview, previewingClipId }) {
+function ClipPalette({ clips, selectedClipId, onSelect, onRename, onDelete, sources, onPreview, previewingClipId }) {
   return (
     <div className="space-y-1">
       {clips.length === 0 && (
@@ -1538,7 +1541,7 @@ function ClipPalette({ clips, selectedClipId, onSelect, onRename, onDelete, onCh
    FILE DROP — wraps children, captures audio file drop events
    ============================================================================ */
 
-function FileDropZone({ onFile, children, accept = 'audio/*', className }) {
+function FileDropZone({ onFile, children, className }) {
   const [hover, setHover] = useState(false);
   return (
     <div
@@ -1699,7 +1702,7 @@ export default function AudioRetimer() {
       return didDrop ? filtered : arr;
     });
     setSelectedInstanceIds(arr => {
-      const filtered = arr.filter(id => {
+      const filtered = arr.filter(() => {
         // we can't see the freshly-filtered instances inside the same effect,
         // but the next render will. for now just keep ids whose clip is live.
         // a stricter check happens on the next pass once setInstances lands.
@@ -1730,8 +1733,6 @@ export default function AudioRetimer() {
   }, [sources, clips, selectedClipId]);
 
   const source        = primarySource ? primarySource.buffer  : null;
-  const sourceMono    = primarySource ? primarySource.mono    : null;
-  const sourceSummary = primarySource ? primarySource.summary : null;
 
   const backgroundDuration = background ? background.duration : 0;
   const sourceDuration = source ? source.duration : 0;
@@ -1789,13 +1790,12 @@ export default function AudioRetimer() {
     const ctx = getAudioCtx();
     setMediaError(null);
     setMediaLoading({ target, mode: 'fast', progress: 0, fileName: file.name });
-    let buffer, mode;
+    let buffer;
     try {
       const r = await decodeMediaFile(file, ctx, (p) => {
         setMediaLoading(m => m && { ...m, mode: 'slow', progress: p });
       });
       buffer = r.buffer;
-      mode = r.mode;
     } catch (err) {
       setMediaLoading(null);
       setMediaError({ target, message: err && err.message ? err.message : String(err) });
@@ -1867,17 +1867,6 @@ export default function AudioRetimer() {
     }));
   };
 
-  // Redistribute words across the source again — used when the user wants to
-  // start fresh after building up the snap track. Picks up the latest events.
-  const redistributeSourceWords = (sourceId) => {
-    setSources(prev => prev.map(s => {
-      if (s.id !== sourceId) return s;
-      const snapTrack = snapTracksBySourceId[sourceId];
-      const events = snapTrack ? snapTrack.events : [];
-      const words = distributeWords(s.transcript, 0, s.buffer.duration, events);
-      return { ...s, words };
-    }));
-  };
 
   // Auto-align using CTC forced alignment. The CTC emission tensor comes from
   // a provider with signature (mono16k, sampleRate, onProgress) =>
@@ -1945,37 +1934,104 @@ export default function AudioRetimer() {
     }));
   };
 
-  // Clear every time handle (user and auto) from a source's clips.
-  const clearSourceHandles = (sourceId) => {
-    const ids = new Set(clips.filter(c => c.sourceId === sourceId).map(c => c.id));
-    if (ids.size === 0) return;
-    setClips(cs => cs.map(c => (ids.has(c.id) ? { ...c, sourceTimes: [], handleOrigins: [] } : c)));
-    setInstances(arr => arr.map(i => (ids.has(i.clipId) ? { ...i, stretch: { type: 'linear' } } : i)));
-  };
-
   // Settings popup — the id of the source whose settings modal is open (null
   // = closed). The modal carries everything but the scrubber for that source.
   const [settingsSource, setSettingsSource] = useState(null);
   // Output settings popup (render options, export format, vocoder settings).
   const [settingsOutput, setSettingsOutput] = useState(false);
+  // Background-track settings popup.
+  const [settingsBackground, setSettingsBackground] = useState(false);
 
-  // The per-source settings shown inside the modal: a waveform preview ("copy"
-  // of the scrubber) plus the speech/music mode toggle and transcript.
-  const renderSourceSettings = (src) => {
+  // The full interactive input scrubber (ruler + waveform) for a source.
+  // Rendered both in the source panel and — duplicated exactly — in the
+  // settings popup, so the same ~scrubber works in either place.
+  const renderSourceScrubber = (src) => {
     const view = sourceViews[src.id] || { start: 0, end: src.buffer.duration };
+    const handlers = makeSourceHandlers(src);
+    const sourceClips = clips.filter(c => c.sourceId === src.id);
+    const playMode = `source:${src.id}`;
+    const focusedClip = (() => {
+      const c = clips.find(cc => cc.id === selectedClipId);
+      return c && c.sourceId === src.id ? c : null;
+    })();
+    const editableInstance = (() => {
+      const selInst = instances.find(i => i.id === selectedInstanceId);
+      if (selInst) {
+        const c = clips.find(cc => cc.id === selInst.clipId);
+        if (c && c.sourceId === src.id && c.id === selectedClipId) return selInst;
+      }
+      if (selectedClipId) {
+        const instOfClip = instances.find(i => i.clipId === selectedClipId);
+        if (instOfClip) {
+          const c = clips.find(cc => cc.id === instOfClip.clipId);
+          if (c && c.sourceId === src.id) return instOfClip;
+        }
+      }
+      return null;
+    })();
+    return (
+      <>
+        <Ruler view={view} durationSec={src.buffer.duration} />
+        <WaveformCanvas
+          summary={src.summary} color={src.color} height={120}
+          processing={!!autoAlignStatus[src.id] && autoAlignStatus[src.id].state === 'running'}
+          view={view} setView={setSourceViewFor(src.id)}
+          durationLimit={src.buffer.duration} durationSec={src.buffer.duration}
+          playheadSec={playing === playMode ? playheadSec : null}
+          selectionStart={clipDragSelection?.sourceId === src.id ? clipDragSelection.start : null}
+          selectionEnd={clipDragSelection?.sourceId === src.id ? clipDragSelection.end : null}
+          clips={sourceClips} selectedClipId={selectedClipId} onClipClick={setSelectedClipId}
+          onMouseDown={handlers.onMouseDown} onMouseMove={handlers.onMouseMove}
+          onMouseUp={handlers.onMouseUp} onMouseLeave={handlers.onMouseLeave}
+          focusedClip={focusedClip} editableInstance={editableInstance}
+          onClipBoundaryDrag={onClipBoundaryDrag} onTimeHandleDrag={onTimeHandleDrag}
+          onAddTimeHandle={onAddTimeHandle} onRemoveTimeHandle={onRemoveTimeHandle}
+          onTimeHandleSourceDrag={onTimeHandleSourceDrag} onRemoveTimeHandleFromClip={onRemoveTimeHandleFromClip}
+          onEditEnd={onSourceEditEnd} onAddHandleToClip={onAddTimeHandleToClip}
+          onDuplicateClip={duplicateClipInPlace} onPlayClip={previewClip}
+          snapTrack={snapTracksBySourceId[src.id]} words={src.words}
+          onWordDrag={(idx, newT) => setSourceWordTime(src.id, idx, newT)}
+        />
+      </>
+    );
+  };
+
+  // Per-source settings popup body: a copy of the scrubber, then everything
+  // that used to clutter the panel header — stats, snap, mode, transcript,
+  // delete. Other audio kinds' popups follow the same top-to-bottom order.
+  const renderSourceSettings = (src) => {
     const mode = src.mode ?? 'speech';
+    const snapTrack = snapTracksBySourceId[src.id];
     return (
       <div className="space-y-3">
-        <WaveformCanvas
-          summary={src.summary}
-          color={src.color}
-          height={96}
-          view={view}
-          setView={setSourceViewFor(src.id)}
-          durationLimit={src.buffer.duration}
-          durationSec={src.buffer.duration}
-          words={src.words}
-        />
+        {renderSourceScrubber(src)}
+        <div className="field-help">
+          {formatTime(src.buffer.duration)} · {src.buffer.sampleRate} Hz · {src.buffer.numberOfChannels} ch
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="field-label">Snap</span>
+          <select
+            value={src.snapMethod || 'none'}
+            onChange={(e) => setSources(arr => arr.map(s => s.id === src.id ? { ...s, snapMethod: e.target.value } : s))}
+            className="field-select w-40"
+          >
+            {SNAP_METHODS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+          </select>
+        </div>
+        {src.snapMethod === 'theta' && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="field-label">Resonator Q</span>
+            <input
+              type="range" min="1" max="12" step="0.5"
+              value={src.snapQ ?? 3.0}
+              onChange={(e) => setSources(arr => arr.map(s => s.id === src.id ? { ...s, snapQ: parseFloat(e.target.value) } : s))}
+              className="field-range w-40"
+            />
+          </div>
+        )}
+        {snapTrack && snapTrack.fSyl && (
+          <div className="field-help">f_syl = {snapTrack.fSyl.toFixed(2)} Hz · {snapTrack.events.length} bars</div>
+        )}
         <div className="flex items-center gap-2">
           <span className="field-label">Mode</span>
           <div className="flex p-0.5 gap-0.5 border border-neutral-800 bg-neutral-950">
@@ -1992,6 +2048,11 @@ export default function AudioRetimer() {
             ))}
           </div>
         </div>
+        {mode === 'music' && (
+          <Btn onClick={() => runTempoDetection(src.id)} title="Detect tempo from this source">
+            <Zap size={12} className="inline mr-1" />detect tempo
+          </Btn>
+        )}
         {mode === 'speech' && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -2016,6 +2077,76 @@ export default function AudioRetimer() {
             )}
           </div>
         )}
+        <div className="pt-2 border-t border-neutral-800">
+          <Btn danger onClick={() => { removeSource(src.id); setSettingsSource(null); }}>
+            <Trash2 size={12} className="inline mr-1" />delete source
+          </Btn>
+        </div>
+      </div>
+    );
+  };
+
+  // Background-track settings popup body — same top-to-bottom layout as the
+  // source popup: scrubber copy, stats, snap, tempo, then delete.
+  const renderBackgroundSettings = () => {
+    if (!background) return null;
+    return (
+      <div className="space-y-3">
+        <Ruler view={seqView} durationSec={Math.max(backgroundDuration, seqView.end)} />
+        <WaveformCanvas
+          summary={backgroundSummary} color="#a3a3a3" height={96}
+          view={seqView} setView={setSeqView} durationLimit={Infinity}
+          durationSec={backgroundDuration}
+          playheadSec={playing === 'sequence' || playing === 'background' ? playheadSec : null}
+          snapTrack={bgSnapTrack}
+        />
+        <div className="field-help">{formatTime(backgroundDuration)}</div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="field-label">Snap</span>
+          <select
+            value={bgSnapMethod}
+            onChange={(e) => setBgSnapMethod(e.target.value)}
+            className="field-select w-40"
+          >
+            {SNAP_METHODS.filter(m => m.id !== 'words' && m.id !== 'syllables').map(m => (
+              <option key={m.id} value={m.id}>{m.label}</option>
+            ))}
+          </select>
+        </div>
+        {bgSnapMethod === 'theta' && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="field-label">Resonator Q</span>
+            <input
+              type="range" min="1" max="12" step="0.5"
+              value={bgSnapQ}
+              onChange={(e) => setBgSnapQ(parseFloat(e.target.value))}
+              className="field-range w-40"
+            />
+          </div>
+        )}
+        {bgSnapTrack && bgSnapTrack.fSyl && (
+          <div className="field-help">f_syl = {bgSnapTrack.fSyl.toFixed(2)} Hz · {bgSnapTrack.events.length} bars</div>
+        )}
+        <label className="flex items-center gap-2 text-xs text-neutral-300">
+          <input
+            type="checkbox"
+            className="accent-neutral-400"
+            checked={metronome.snap}
+            onChange={(e) => setMetronome(m => ({ ...m, snap: e.target.checked }))}
+          />
+          Snap sequencer items to the beat
+        </label>
+        <Btn onClick={() => runTempoDetection('background')} disabled={!backgroundMono}>
+          <Zap size={12} className="inline mr-1" />detect tempo
+        </Btn>
+        <div className="pt-2 border-t border-neutral-800">
+          <Btn danger onClick={() => {
+            setBackground(null); setBackgroundMono(null); setBackgroundSummary(null);
+            setBgSnapMethod('none'); setSettingsBackground(false);
+          }}>
+            <Trash2 size={12} className="inline mr-1" />remove background
+          </Btn>
+        </div>
       </div>
     );
   };
@@ -2420,7 +2551,7 @@ export default function AudioRetimer() {
     if (newTargetTime !== undefined && newTargetTime !== oldTgt) onTimeHandleTargetDrag(instId, idx, newTargetTime);
   };
 
-  const onAddTimeHandle = (instId, sourceTime, targetTime) => {
+  const onAddTimeHandle = (instId, sourceTime) => {
     // Legacy path: route through clip-level add.
     const inst = instances.find(i => i.id === instId);
     if (!inst) return;
@@ -2921,9 +3052,6 @@ export default function AudioRetimer() {
     }
   };
 
-  // Back-compat alias for any internal call still using the old name.
-  const downloadOutput = exportOutput;
-
   /* ---------------- Tempo detection ---------------- */
 
   const runTempoDetection = async (which) => {
@@ -2994,19 +3122,15 @@ export default function AudioRetimer() {
           sequencer and output stack and scroll here, divider-separated. */}
       <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
         {/* Input samples — scroll independently in the upper region. */}
-        <div className="flex-1 overflow-y-auto divide-y divide-neutral-800">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden divide-y divide-neutral-800">
 
           {/* Sources — one panel per loaded source */}
           {sources.map((src) => {
-            const view = sourceViews[src.id] || { start: 0, end: src.buffer.duration };
-            const setView = setSourceViewFor(src.id);
-            const handlers = makeSourceHandlers(src);
-            const sourceClips = clips.filter(c => c.sourceId === src.id);
             const playMode = `source:${src.id}`;
             return (
               <Section
                 key={src.id}
-                help="Drag empty area to define a clip · Click a clip to focus, play, and add a t_i line · Shift+click a clip to duplicate · Drag clip edges to trim · Drag a t_i line to retime input · Double-click a line to remove · Drag a clip out to add to sequencer · Scroll to zoom · Middle-drag or shift+scroll to pan"
+                help="Drag empty area to define a clip · Click a clip to select & preview · Shift+click a clip to duplicate · Drag clip edges to trim · Drag a t_i line to retime input · Drag a clip out to add to sequencer · Scroll to zoom · Middle-drag or shift+scroll to pan. Snap, mode, transcript and delete are in the settings popup (gear)."
                 title={
                   <span className="flex items-center gap-2">
                     <span className="inline-block w-2 h-4" style={{ background: src.color }} />
@@ -3022,134 +3146,17 @@ export default function AudioRetimer() {
                 }
                 icon={Music}
                 right={
-                  <div className="flex items-center gap-2">
-                    <Btn onClick={() => playSource(src.id)} active={playing === playMode}>
+                  <div className="flex items-stretch gap-1">
+                    <Btn onClick={() => playSource(src.id)} active={playing === playMode} title="Preview source">
                       {playing === playMode ? <Pause size={12}/> : <Play size={12}/>}
                     </Btn>
-                    {(src.mode ?? 'speech') === 'music' && (
-                      <Btn onClick={() => runTempoDetection(src.id)} title="Detect tempo from this source (music-mode sources only)">
-                        <Zap size={12} className="inline mr-1" />detect tempo
-                      </Btn>
-                    )}
-                    {/* Snap method: dropdown drives a per-source SnapTrack.
-                        The selected method runs across the whole source; bars
-                        appear inline at event times with opacity = confidence.
-                        Source-coordinate drags (clip edges, t_i lines) snap
-                        to nearest bar within 1/(2·f_syl) of the cursor. */}
-                    <div className="flex items-center gap-1" title="Snap-bar method for this source">
-                      <span className="text-[9px] text-neutral-500">snap</span>
-                      <select
-                        value={src.snapMethod || 'none'}
-                        onChange={(e) => setSources(arr => arr.map(s => s.id === src.id ? { ...s, snapMethod: e.target.value } : s))}
-                        className="field-select"
-                      >
-                        {SNAP_METHODS.map(m => (
-                          <option key={m.id} value={m.id}>{m.label}</option>
-                        ))}
-                      </select>
-                      {/* Theta Q knob — only shown for the theta method.
-                          Q ∈ [1, 12]: lower = broadband, follows variations;
-                          higher = narrowband, locks onto a clear cadence
-                          and ignores deviations (sharper timing, more bias). */}
-                      {src.snapMethod === 'theta' && (
-                        <>
-                          <span className="text-[9px] text-neutral-500 ml-1">Q</span>
-                          <input
-                            type="range"
-                            min="1" max="12" step="0.5"
-                            value={src.snapQ ?? 3.0}
-                            onChange={(e) => setSources(arr => arr.map(s => s.id === src.id ? { ...s, snapQ: parseFloat(e.target.value) } : s))}
-                            className="field-range w-14"
-                            title={`Resonator Q (current: ${(src.snapQ ?? 3.0).toFixed(1)}). Higher = sharper tuning at the measured cadence; lower = follows variations.`}
-                          />
-                          <span className="text-[9px] font-mono text-neutral-400 w-7 text-right">{(src.snapQ ?? 3.0).toFixed(1)}</span>
-                        </>
-                      )}
-                      {snapTracksBySourceId[src.id] && snapTracksBySourceId[src.id].fSyl && (
-                        <span className="text-[9px] text-neutral-500 font-mono ml-1">
-                          f<sub>syl</sub>={snapTracksBySourceId[src.id].fSyl.toFixed(2)}Hz · {snapTracksBySourceId[src.id].events.length} bars
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xs text-neutral-500 font-mono">
-                      {formatTime(src.buffer.duration)} · {src.buffer.sampleRate} Hz · {src.buffer.numberOfChannels}ch
-                    </span>
                     <Btn onClick={() => setSettingsSource(src.id)} title="Source settings">
                       <Settings size={12} />
-                    </Btn>
-                    <Btn onClick={() => removeSource(src.id)} danger title="Remove this source (and its clips)">
-                      <X size={12} />
                     </Btn>
                   </div>
                 }
               >
-                <Ruler view={view} durationSec={src.buffer.duration} />
-                <WaveformCanvas
-                  summary={src.summary}
-                  color={src.color}
-                  height={120}
-                  processing={!!autoAlignStatus[src.id] && autoAlignStatus[src.id].state === 'running'}
-                  view={view}
-                  setView={setView}
-                  durationLimit={src.buffer.duration}
-                  durationSec={src.buffer.duration}
-                  playheadSec={playing === playMode ? playheadSec : null}
-                  selectionStart={clipDragSelection?.sourceId === src.id ? clipDragSelection.start : null}
-                  selectionEnd={clipDragSelection?.sourceId === src.id ? clipDragSelection.end : null}
-                  clips={sourceClips}
-                  selectedClipId={selectedClipId}
-                  onClipClick={setSelectedClipId}
-                  onMouseDown={handlers.onMouseDown}
-                  onMouseMove={handlers.onMouseMove}
-                  onMouseUp={handlers.onMouseUp}
-                  onMouseLeave={handlers.onMouseLeave}
-                  focusedClip={(() => {
-                    const c = clips.find(cc => cc.id === selectedClipId);
-                    return c && c.sourceId === src.id ? c : null;
-                  })()}
-                  editableInstance={(() => {
-                    // Prefer the user's explicitly-selected instance when it
-                    // matches the focused clip on this source. Otherwise pick
-                    // an instance of the focused clip if one exists — so the
-                    // shift+click gesture works as soon as the user has at
-                    // least one instance of the clip, without needing them
-                    // to also click that instance in the sequencer first.
-                    const selInst = instances.find(i => i.id === selectedInstanceId);
-                    if (selInst) {
-                      const c = clips.find(cc => cc.id === selInst.clipId);
-                      if (c && c.sourceId === src.id && c.id === selectedClipId) return selInst;
-                    }
-                    if (selectedClipId) {
-                      const instOfClip = instances.find(i => i.clipId === selectedClipId);
-                      if (instOfClip) {
-                        const c = clips.find(cc => cc.id === instOfClip.clipId);
-                        if (c && c.sourceId === src.id) return instOfClip;
-                      }
-                    }
-                    return null;
-                  })()}
-                  onClipBoundaryDrag={onClipBoundaryDrag}
-                  onTimeHandleDrag={onTimeHandleDrag}
-                  onAddTimeHandle={onAddTimeHandle}
-                  onRemoveTimeHandle={onRemoveTimeHandle}
-                  onTimeHandleSourceDrag={onTimeHandleSourceDrag}
-                  onRemoveTimeHandleFromClip={onRemoveTimeHandleFromClip}
-                  onEditEnd={onSourceEditEnd}
-                  onAddHandleToClip={onAddTimeHandleToClip}
-                  onDuplicateClip={duplicateClipInPlace}
-                  onPlayClip={previewClip}
-                  snapTrack={snapTracksBySourceId[src.id]}
-                  words={src.words}
-                  onWordDrag={(idx, newT) => setSourceWordTime(src.id, idx, newT)}
-                  onWordClick={(idx, t) => {
-                    // Click-to-play-from-word: play the source from this word's time.
-                    // We use playSource(src.id) then... hmm, no fromTime support.
-                    // For now, just preview from word time via a transient clip.
-                    // Simpler: do nothing fancy — the user can drag handles to
-                    // word positions if they want temporal anchors. Leaving the
-                    // hook in place for future expansion.
-                  }}
-                />
+                {renderSourceScrubber(src)}
               </Section>
             );
           })}
@@ -3186,63 +3193,20 @@ export default function AudioRetimer() {
 
         {/* Background / Sequencer / Output — pinned to the bottom of the
             screen at a capped height, scrolling internally if needed. */}
-        <div className="flex-shrink-0 max-h-[58%] overflow-y-auto divide-y divide-neutral-800 border-t border-neutral-700">
+        <div className="flex-shrink-0 max-h-[58%] overflow-y-auto overflow-x-hidden divide-y divide-neutral-800 border-t border-neutral-700">
 
           {/* Background */}
           <Section title="Background Track" icon={Music} help="An optional reference track played alongside the output — useful for locking the retimed sequence to an existing song or beat. It is not part of the render; it has its own snap method and gain." right={
-            <div className="flex items-center gap-2">
-              {background && (
-                <>
-                  <Btn onClick={playBackgroundAlone} active={playing === 'background'}>
-                    {playing === 'background' ? <Pause size={12}/> : <Play size={12}/>}
-                  </Btn>
-                  <Btn onClick={() => runTempoDetection('background')} disabled={!backgroundMono}>
-                    <Zap size={12} className="inline mr-1" />detect tempo
-                  </Btn>
-                  {/* Snap method for the background track. Bars derived from
-                      this dropdown render over the background waveform AND
-                      participate in sequencer drag-snap alongside the
-                      metronome — so a singer can lock instances to spoken
-                      cadence in the reference track. */}
-                  <div className="flex items-center gap-1" title="Snap-bar method for the background">
-                    <span className="text-[9px] text-neutral-500">snap</span>
-                    <select
-                      value={bgSnapMethod}
-                      onChange={(e) => setBgSnapMethod(e.target.value)}
-                      className="field-select"
-                    >
-                      {/* 'words' is omitted: the background track carries no transcript. */}
-                      {SNAP_METHODS.filter(m => m.id !== 'words' && m.id !== 'syllables').map(m => (
-                        <option key={m.id} value={m.id}>{m.label}</option>
-                      ))}
-                    </select>
-                    {bgSnapMethod === 'theta' && (
-                      <>
-                        <span className="text-[9px] text-neutral-500 ml-1">Q</span>
-                        <input
-                          type="range"
-                          min="1" max="12" step="0.5"
-                          value={bgSnapQ}
-                          onChange={(e) => setBgSnapQ(parseFloat(e.target.value))}
-                          className="field-range w-14"
-                          title={`Resonator Q (current: ${bgSnapQ.toFixed(1)})`}
-                        />
-                        <span className="text-[9px] font-mono text-neutral-400 w-7 text-right">{bgSnapQ.toFixed(1)}</span>
-                      </>
-                    )}
-                    {bgSnapTrack && bgSnapTrack.fSyl && (
-                      <span className="text-[9px] text-neutral-500 font-mono ml-1">
-                        f<sub>syl</sub>={bgSnapTrack.fSyl.toFixed(2)}Hz · {bgSnapTrack.events.length} bars
-                      </span>
-                    )}
-                  </div>
-                  <Btn onClick={() => { setBackground(null); setBackgroundMono(null); setBackgroundSummary(null); setBgSnapMethod('none'); }}>
-                    <X size={12} />
-                  </Btn>
-                  <span className="text-xs text-neutral-500 font-mono">{formatTime(backgroundDuration)}</span>
-                </>
-              )}
-            </div>
+            background ? (
+              <div className="flex items-stretch gap-1">
+                <Btn onClick={playBackgroundAlone} active={playing === 'background'} title="Preview background">
+                  {playing === 'background' ? <Pause size={12}/> : <Play size={12}/>}
+                </Btn>
+                <Btn onClick={() => setSettingsBackground(true)} title="Background settings">
+                  <Settings size={12} />
+                </Btn>
+              </div>
+            ) : null
           }>
             <FileDropZone onFile={(f) => loadAudioFile(f, 'background')}>
               {!background ? (
@@ -3273,7 +3237,7 @@ export default function AudioRetimer() {
                   <Ruler view={seqView} durationSec={Math.max(backgroundDuration, seqView.end)} />
                   <WaveformCanvas
                     summary={backgroundSummary}
-                    color="#a78bfa"
+                    color="#a3a3a3"
                     height={60}
                     view={seqView}
                     setView={setSeqView}
@@ -3333,18 +3297,18 @@ export default function AudioRetimer() {
           {instances.length > 0 && (
             <Section title="Output" icon={Activity} help="The rendered output. Play it, open settings (render / format / vocoder), or export it." right={
               <div className="flex items-stretch gap-1">
-                <Btn onClick={playSequence} disabled={!rendered} active={playing === 'sequence'} title="Play the rendered output">
-                  {playing === 'sequence' ? <Pause size={12}/> : <Play size={12}/>}
-                </Btn>
-                <Btn onClick={() => setSettingsOutput(true)} title="Output settings — render, format, vocoder">
-                  <Settings size={12}/>
-                </Btn>
                 <Btn onClick={exportOutput} disabled={!rendered || !!exporting} title="Export the rendered output">
                   {exporting ? (
                     <><Loader2 size={11} className="animate-spin inline mr-1" />{(exporting.progress * 100).toFixed(0)}%</>
                   ) : (
                     <><Download size={12} className="inline mr-1" />export</>
                   )}
+                </Btn>
+                <Btn onClick={playSequence} disabled={!rendered} active={playing === 'sequence'} title="Play the rendered output">
+                  {playing === 'sequence' ? <Pause size={12}/> : <Play size={12}/>}
+                </Btn>
+                <Btn onClick={() => setSettingsOutput(true)} title="Output settings — render, format, vocoder">
+                  <Settings size={12}/>
                 </Btn>
               </div>
             }>
@@ -3400,9 +3364,8 @@ export default function AudioRetimer() {
         <div className="flex items-center justify-between gap-2 flex-shrink-0 px-3 py-2 border-b border-neutral-800">
           <div className="flex items-baseline gap-2 min-w-0">
             <h1 className="app-title truncate">
-              AUDIO RETIMER
+              Micah's Dubs
             </h1>
-            <span className="field-label">v2</span>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
             {playing && (
@@ -3413,7 +3376,7 @@ export default function AudioRetimer() {
             </Btn>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto divide-y divide-neutral-800">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden divide-y divide-neutral-800">
 
           {/* Mixer — every level in one place. Each label sits above its
               slider so the slider can span the full pane width; a source's
@@ -3546,56 +3509,40 @@ export default function AudioRetimer() {
             </Section>
             );
           })()}
-          <Section title="Metronome" icon={Magnet} right={
-            <div className="flex items-center gap-1">
-              <Btn onClick={() => setMetronome(m => ({ ...m, on: !m.on }))} active={metronome.on}>
-                {metronome.on ? 'ON' : 'OFF'}
-              </Btn>
-              <Btn onClick={playMetronomeAlone} active={playing === 'metronome'} title="Preview metronome">
-                {playing === 'metronome' ? <Pause size={11}/> : <Play size={11}/>}
-              </Btn>
-            </div>
-          }>
+          <Section title="Metronome" icon={Magnet}>
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              {/* Two buttons: include the metronome in the render, and listen. */}
+              <div className="flex items-stretch gap-1">
+                <Btn className="flex-1" onClick={() => setMetronome(m => ({ ...m, on: !m.on }))} active={metronome.on} title="Include the metronome in the rendered output">
+                  render to output
+                </Btn>
+                <Btn className="flex-1 flex items-center justify-center" onClick={playMetronomeAlone} active={playing === 'metronome'} title="Listen to the metronome">
+                  {playing === 'metronome' ? <Pause size={11}/> : <Play size={11}/>}<span className="ml-1">listen</span>
+                </Btn>
+              </div>
+              <div className="flex items-center justify-between gap-2">
                 <span className="field-label">BPM</span>
                 <input
                   type="number"
                   value={metronome.bpm.toFixed(2)}
                   step={0.1}
                   onChange={(e) => setMetronome(m => ({ ...m, bpm: parseFloat(e.target.value) || 0 }))}
-                  className="field-input w-16"
+                  className="field-input w-24"
                 />
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="field-label">Offset (ms)</span>
                 <input
                   type="number"
                   value={Math.round(metronome.offsetSec * 1000)}
                   step={1}
                   onChange={(e) => setMetronome(m => ({ ...m, offsetSec: (parseFloat(e.target.value) || 0) / 1000 }))}
-                  className="field-input w-16"
+                  className="field-input w-24"
                 />
               </div>
-              <div className="flex items-center gap-1">
-                <Btn
-                  active={metronome.snap}
-                  onClick={() => setMetronome(m => ({ ...m, snap: !m.snap }))}
-                  title="Snap instances to beat"
-                >
-                  <Magnet size={12} />
-                </Btn>
-                <Btn
-                  active={metronome.mute}
-                  onClick={() => setMetronome(m => ({ ...m, mute: !m.mute }))}
-                  title="Mute metronome during playback"
-                >
-                  <VolumeX size={12} />
-                </Btn>
-              </div>
-              <div className="pt-1">
-                <label className="field-label block mb-1">Subdivisions</label>
-                <div className="flex items-center gap-1 flex-wrap">
+              <div>
+                <span className="field-label block mb-1">Subdivisions</span>
+                <div className="grid grid-cols-4 gap-1">
                   {[
                     { v: 1, label: '♩ 1' },
                     { v: 2, label: '♫ 2' },
@@ -3607,6 +3554,7 @@ export default function AudioRetimer() {
                   ].map(({ v, label }) => (
                     <Btn
                       key={v}
+                      className="w-full"
                       onClick={() => setMetronome(m => ({ ...m, subdivisions: v }))}
                       active={metronome.subdivisions === v}
                       title={`${v} per beat`}
@@ -3614,9 +3562,6 @@ export default function AudioRetimer() {
                       {label}
                     </Btn>
                   ))}
-                </div>
-                <div className="field-help mt-1">
-                  effective rate: {(metronome.bpm * (metronome.subdivisions || 1)).toFixed(1)} clicks/min
                 </div>
               </div>
             </div>
@@ -3693,6 +3638,13 @@ export default function AudioRetimer() {
               </select>
             </div>
           </div>
+        </Modal>
+      )}
+
+      {/* Background-track settings popup. */}
+      {settingsBackground && background && (
+        <Modal title="Background track — settings" onClose={() => setSettingsBackground(false)}>
+          {renderBackgroundSettings()}
         </Modal>
       )}
     </div>
