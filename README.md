@@ -1,4 +1,4 @@
-# Audio Retimer
+# Micah's Dubs
 
 Sequencer-based audio retiming app — chop up samples and mix them around, like
 a non-interactive DJ. Built with React + Vite.

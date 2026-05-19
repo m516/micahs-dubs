@@ -1,5 +1,5 @@
 {
-  "name": "audio-retimer",
+  "name": "micahs-dubs",
   "private": true,
   "version": "2.0.0",
   "description": "Sequencer-based audio retiming app — chop up samples and mix them around, like a non-interactive DJ.",

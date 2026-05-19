@@ -1,5 +1,4 @@
-# AudioRetimer: Browser-Only Forced Alignment for Speech and Sung Vocals
-
+# Micah's Dubs
 ## TL;DR
 
 - **Top recommendation:** Use `Xenova/wav2vec2-base-960h` (94M params, 378 MB fp32 ONNX, Apache-2.0) via `@huggingface/transformers` + `onnxruntime-web`, then run a ~50-line CTC Viterbi (the `torchaudio.functional.forced_align` algorithm) in JavaScript against your already-tokenized transcript. This gives you character/word-level timestamps fully in-browser. Derive syllable and phoneme tiers by post-aligning words with a CMUdict + maximum-onset syllabifier. Snap the resulting word boundaries to your existing SnapTrack onset events (within ±100 ms) to clean up. For multilingual or low-quality audio, swap in `onnx-community/mms-300m-1130-forced-aligner-ONNX` (1.26 GB, CC-BY-NC, 158 languages) — but the license rules it out for commercial deployments.

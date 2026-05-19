@@ -421,9 +421,10 @@ function WaveformCanvas({
   onClipBoundaryDrag,
   onTimeHandleSourceDrag, onRemoveTimeHandleFromClip,
   onEditEnd,
-  // Gesture-model callbacks (input pane): shift+click duplicates a clip,
-  // plain click previews it.
-  onDuplicateClip, onPlayClip,
+  // Gesture-model callbacks (input pane): a plain click inside a clip adds a
+  // t_i handle at the click point (onAddHandleToClip) and previews it;
+  // shift+click duplicates the clip.
+  onAddHandleToClip, onDuplicateClip, onPlayClip,
   // Cadence snap track: { method, events: [{t, c}], fSyl }. When provided,
   // event times render as vertical bars (alpha = c). Source-coordinate drags
   // (clip boundaries, t_i lines) snap to the nearest bar within 1/(2·f_syl)
@@ -672,15 +673,24 @@ function WaveformCanvas({
                 if (onDuplicateClip) onDuplicateClip(clip.id);
                 return;
               }
-              // Plain click: only focus + preview the clip. (It used to also
-              // drop a t_i handle at the click point — removed; handles are
-              // syllable-generated, and a stray click shouldn't add one.)
+              // Plain click on an UNFOCUSED clip just focuses + previews it.
+              // Once it's the focused clip, a click also drops a t_i handle at
+              // the click point — so a stray click on another clip can't add a
+              // handle, but deliberate clicks on the active clip do.
+              const alreadyFocused = clip.id === selectedClipId;
               if (onClipClick) onClipClick(clip.id);
+              if (alreadyFocused) {
+                const wr = wrapperRef.current && wrapperRef.current.getBoundingClientRect();
+                if (wr && onAddHandleToClip) {
+                  const t = view.start + ((e.clientX - wr.left) / pxWidth) * span;
+                  onAddHandleToClip(clip.id, t);
+                }
+              }
               if (onPlayClip) onPlayClip(clip.id);
             }}
             className="absolute top-0 bottom-0 cursor-pointer"
             style={{ left, width: right - left, zIndex: 3 }}
-            title={`${clip.name} · click to add t_i & play · shift+click to duplicate · drag out to add to sequencer`}
+            title={`${clip.name} · click to focus · click again to add a t_i handle · shift+click to duplicate · drag out to add to sequencer`}
           />
         );
       })}
@@ -1117,9 +1127,8 @@ function InstanceBlock({
 
 function Sequencer({
   view, setView, durationLimit, instances, clips, sources,
-  selectedInstanceIds, selectedInstanceId, setSelectedInstanceId,
-  metronome, playheadSec, onInstanceMove, onInstanceResize, onInstanceDuplicate,
-  onMouseDown, onMouseMove, onMouseUp, onMouseLeave, onWheel,
+  selectedInstanceIds, selectedInstanceId, setSelectedInstanceId, setSelectedInstanceIds,
+  metronome, metronomeSnap, playheadSec, onInstanceMove, onInstanceResize, onInstanceDuplicate,
   onDropClip, height = 120,
   onTimeHandleDrag, onAddTimeHandle, onRemoveTimeHandle, onEditEnd,
   // New gesture-model callbacks:
@@ -1133,6 +1142,8 @@ function Sequencer({
   const [pxWidth, setPxWidth] = useState(800);
   const [dragInfo, setDragInfo] = useState(null);
   // dragInfo: { instanceId, kind: 'move'|'resize', startX, originalStart, originalDuration, duplicated }
+  // marquee: { x0, y0, x1, y1 } px rect drawn while group-selecting, else null
+  const [marquee, setMarquee] = useState(null);
 
   useViewport(wrapperRef, view, setView || (() => {}), setView ? durationLimit : 1);
 
@@ -1157,7 +1168,7 @@ function Sequencer({
     //   - bgSnapTrack: ±1/(2·f_syl) (half a syllable period)
     // If neither contributes, return t unchanged.
     let best = null;
-    if (metronome.snap && metronome.on && metronome.bpm > 0) {
+    if (metronomeSnap && metronome.bpm > 0) {
       const sub = Math.max(1, metronome.subdivisions || 1);
       const period = (60 / metronome.bpm) / sub;
       const snapped = metronome.offsetSec + Math.round((t - metronome.offsetSec) / period) * period;
@@ -1171,20 +1182,25 @@ function Sequencer({
     return best ? best.t : t;
   };
 
+  // The beat grid is shown when the metronome is rendered into the output OR
+  // when the sequencer is snapping to it — so the user can always see what
+  // they're snapping to.
+  const showGrid = metronome.on || metronomeSnap;
+
   // Beat lines: one per full beat (used for the strong grid lines).
   const beats = useMemo(() => {
-    if (!metronome.on || metronome.bpm <= 0) return [];
+    if (!showGrid || metronome.bpm <= 0) return [];
     return beatTimesInRange(metronome.bpm, metronome.offsetSec, view.start, view.end);
-  }, [metronome, view]);
+  }, [metronome, view, showGrid]);
 
   // Subdivision lines: extra faint lines between beats when subdivisions > 1.
   const subBeats = useMemo(() => {
     const sub = metronome.subdivisions || 1;
-    if (!metronome.on || metronome.bpm <= 0 || sub <= 1) return [];
+    if (!showGrid || metronome.bpm <= 0 || sub <= 1) return [];
     const allSteps = beatTimesInRange(metronome.bpm * sub, metronome.offsetSec, view.start, view.end);
     // Drop the full-beat positions (those are in `beats`); keep only off-beat steps.
     return allSteps.filter(b => b.index % sub !== 0);
-  }, [metronome, view]);
+  }, [metronome, view, showGrid]);
 
   // Mouse handling for instance manipulation.
   const onInstanceMouseDown = (e, inst, kind) => {
@@ -1324,16 +1340,53 @@ function Sequencer({
   const { laneOf, laneCount } = laneRef.current;
   const laneAreaHeight = 8 + laneCount * LANE_H;
 
+  // Marquee group-select. A plain left-drag on empty sequencer space draws a
+  // rubber-band rectangle; on release every instance block it touches becomes
+  // the selection. Holding Shift/Ctrl/Cmd adds to the existing selection. A
+  // plain click (no drag) on empty space clears the selection. Instance
+  // blocks stopPropagation their own mousedown, so this only fires on the
+  // empty background.
+  const onWrapperMouseDown = (e) => {
+    if (e.button !== 0) return;   // middle = pan (useViewport); right reserved
+    const r = wrapperRef.current.getBoundingClientRect();
+    const x0 = e.clientX - r.left, y0 = e.clientY - r.top;
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    const base = additive ? (selectedInstanceIds || []) : [];
+    const sx = e.clientX, sy = e.clientY;
+    let moved = false;
+    setMarquee({ x0, y0, x1: x0, y1: y0 });
+    const move = (ev) => {
+      if (Math.abs(ev.clientX - sx) > 3 || Math.abs(ev.clientY - sy) > 3) moved = true;
+      setMarquee({ x0, y0, x1: ev.clientX - r.left, y1: ev.clientY - r.top });
+    };
+    const up = (ev) => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      setMarquee(null);
+      if (!moved) { if (!additive) setSelectedInstanceIds([]); return; }
+      const x1 = ev.clientX - r.left, y1 = ev.clientY - r.top;
+      const minX = Math.min(x0, x1), maxX = Math.max(x0, x1);
+      const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+      const hit = [];
+      for (const inst of instances) {
+        const bx0 = timeToPx(inst.targetStart);
+        const bx1 = timeToPx(inst.targetStart + inst.targetDuration);
+        const bt = 4 + (laneOf[inst.id] || 0) * LANE_H;
+        const bb = bt + (LANE_H - 8);
+        if (bx1 >= minX && bx0 <= maxX && bb >= minY && bt <= maxY) hit.push(inst.id);
+      }
+      setSelectedInstanceIds(additive ? Array.from(new Set([...base, ...hit])) : hit);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+
   return (
     <div
       ref={wrapperRef}
       className="relative w-full bg-neutral-950 border border-neutral-800 overflow-hidden"
       style={{ height: Math.max(height, laneAreaHeight) }}
-      onMouseDown={onMouseDown}
-      onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
-      onMouseLeave={onMouseLeave}
-      onWheel={onWheel}
+      onMouseDown={onWrapperMouseDown}
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
@@ -1410,6 +1463,20 @@ function Sequencer({
           />
         );
       })}
+
+      {/* Marquee group-select rectangle */}
+      {marquee && (
+        <div
+          className="absolute pointer-events-none border border-neutral-300 bg-neutral-300/10"
+          style={{
+            left: Math.min(marquee.x0, marquee.x1),
+            top: Math.min(marquee.y0, marquee.y1),
+            width: Math.abs(marquee.x1 - marquee.x0),
+            height: Math.abs(marquee.y1 - marquee.y0),
+            zIndex: 8,
+          }}
+        />
+      )}
 
       {/* Playhead */}
       {playheadSec !== null && (
@@ -1603,6 +1670,15 @@ export default function AudioRetimer() {
   // single-select replace.
   const [instances, setInstances] = useState([]); // {id, clipId, targetStart, targetDuration, stretch}
   const [selectedInstanceIds, setSelectedInstanceIds] = useState([]);
+
+  // Always-current mirrors of the core collections. Async work (preview
+  // vocoding, debounced auto-align) that finishes one or more renders after it
+  // was scheduled must read the LATEST state, not the stale value captured by
+  // the closure it was created in. Assigned every render — see usage in
+  // previewInstance / autoAlignSource.
+  const sourcesRef = useRef(sources);   sourcesRef.current = sources;
+  const clipsRef = useRef(clips);       clipsRef.current = clips;
+  const instancesRef = useRef(instances); instancesRef.current = instances;
   const selectedInstanceId = selectedInstanceIds.length > 0
     ? selectedInstanceIds[selectedInstanceIds.length - 1]
     : null;
@@ -1618,7 +1694,7 @@ export default function AudioRetimer() {
 
   // Metronome
   const [metronome, setMetronome] = useState({
-    bpm: 120, offsetSec: 0, on: false, mute: false, snap: true, gain: 0.4, subdivisions: 1,
+    bpm: 120, offsetSec: 0, on: false, mute: false, gain: 0.4, subdivisions: 1,
   });
 
   // Tempo detection — { candidates, forSourceId | 'background' }
@@ -1650,13 +1726,18 @@ export default function AudioRetimer() {
   const [autoRender, setAutoRender] = useState(true);
   const lastRenderedSigRef = useRef(null);
 
-  // Background gain for playback
+  // Background gain — applies both to playback and (when opted in) the render.
   const [backgroundGain, setBackgroundGain] = useState(0.5);
   const [outputGain, setOutputGain] = useState(0.8);
+  // When true, the background track is mixed into the rendered output (not
+  // just played alongside it). Off by default — the background is usually a
+  // reference, not part of the dub.
+  const [includeBackgroundInRender, setIncludeBackgroundInRender] = useState(false);
   // Snap method for the background track. Per-source methods live on the
   // source objects (in `sources[i].snapMethod`) so they survive source add/
-  // remove without extra bookkeeping.
-  const [bgSnapMethod, setBgSnapMethod] = useState('none');
+  // remove without extra bookkeeping. 'metronome' is a virtual method: it
+  // snaps the sequencer to the metronome grid rather than to audio analysis.
+  const [bgSnapMethod, setBgSnapMethod] = useState('metronome');
   const [bgSnapQ, setBgSnapQ] = useState(3.0);   // theta resonator quality factor
 
   // Snap tracks are derived from audio + method choice. computeSnapTrack is
@@ -1678,8 +1759,14 @@ export default function AudioRetimer() {
 
   const bgSnapTrack = useMemo(() => {
     if (!backgroundMono || !background) return null;
+    // 'none' and 'metronome' aren't audio-analysis methods — no track.
+    if (bgSnapMethod === 'none' || bgSnapMethod === 'metronome') return null;
     return computeSnapTrack(backgroundMono, background.sampleRate, bgSnapMethod, { Q: bgSnapQ });
   }, [backgroundMono, background, bgSnapMethod, bgSnapQ]);
+
+  // Metronome-grid snapping is on when the background snap method is set to
+  // 'metronome'. This replaces the old standalone metronome.snap checkbox.
+  const metronomeSnap = bgSnapMethod === 'metronome';
 
   // Media loading (video fallback may take real time)
   const [mediaLoading, setMediaLoading] = useState(null);
@@ -1838,6 +1925,29 @@ export default function AudioRetimer() {
   //                       events if a track exists
   // Debounce timers for the after-edit auto-align, keyed by source id.
   const alignDebounceRef = useRef({});
+  // Per-source flag: true when the transcript has been edited but the
+  // alignment on screen does NOT yet reflect that edit. Set on every edit,
+  // cleared when an alignment pass *begins* covering the current text. If it's
+  // still set when a pass finishes, the user typed mid-run and we re-align.
+  const transcriptDirtyRef = useRef({});
+  // Per-source flag: an autoAlignSource pass is currently in flight. A ref (not
+  // autoAlignStatus state) so the debounce timer reads it without stale closure.
+  const autoAlignRunningRef = useRef({});
+
+  // Debounced auto-align. Each keystroke restarts a 1.5s timer; when it
+  // settles, the LATEST transcript (read live from sourcesRef) is aligned.
+  // If a pass is already running we don't start a second — transcriptDirtyRef
+  // stays set and the running pass re-aligns itself on completion.
+  const scheduleAutoAlign = (sourceId) => {
+    clearTimeout(alignDebounceRef.current[sourceId]);
+    alignDebounceRef.current[sourceId] = setTimeout(() => {
+      const src = sourcesRef.current.find(s => s.id === sourceId);
+      if (!src || !src.transcript.trim()) return;
+      if (autoAlignRunningRef.current[sourceId]) return;
+      autoAlignSource(sourceId);
+    }, 1500);
+  };
+
   const setSourceTranscript = (sourceId, newText) => {
     setSources(prev => prev.map(s => {
       if (s.id !== sourceId) return s;
@@ -1846,15 +1956,10 @@ export default function AudioRetimer() {
       const words = reconcileWords(newText, s.words, 0, s.buffer.duration, events);
       return { ...s, transcript: newText, words };
     }));
-    // Auto-align once the user pauses typing. Each keystroke restarts the
-    // timer, so alignment runs only after editing settles (and is skipped
-    // when the transcript is blank or an align is already in flight).
-    clearTimeout(alignDebounceRef.current[sourceId]);
-    alignDebounceRef.current[sourceId] = setTimeout(() => {
-      if (!newText.trim()) return;
-      if (autoAlignStatus[sourceId]?.state === 'running') return;
-      autoAlignSource(sourceId);
-    }, 1500);
+    // The displayed alignment no longer matches the transcript — mark it
+    // dirty so a pass in flight knows to re-align, then (re)arm the debounce.
+    transcriptDirtyRef.current[sourceId] = true;
+    scheduleAutoAlign(sourceId);
   };
 
   // Drag a single word to a new time. Used by word labels in the source view.
@@ -2101,8 +2206,20 @@ export default function AudioRetimer() {
           snapTrack={bgSnapTrack}
         />
         <div className="field-help">{formatTime(backgroundDuration)}</div>
+        <label className="flex items-center gap-2 text-xs text-neutral-300">
+          <input
+            type="checkbox"
+            className="accent-neutral-400"
+            checked={includeBackgroundInRender}
+            onChange={(e) => setIncludeBackgroundInRender(e.target.checked)}
+          />
+          Include in rendered output
+        </label>
         <div className="flex items-center justify-between gap-2">
-          <span className="field-label">Snap</span>
+          <span className="field-label">Snap to</span>
+          {/* The background snap dropdown drives what the sequencer snaps to.
+              'Metronome' is a virtual method (the metronome grid); the rest
+              derive a snap track from the background audio. */}
           <select
             value={bgSnapMethod}
             onChange={(e) => setBgSnapMethod(e.target.value)}
@@ -2111,6 +2228,7 @@ export default function AudioRetimer() {
             {SNAP_METHODS.filter(m => m.id !== 'words' && m.id !== 'syllables').map(m => (
               <option key={m.id} value={m.id}>{m.label}</option>
             ))}
+            <option value="metronome">Metronome</option>
           </select>
         </div>
         {bgSnapMethod === 'theta' && (
@@ -2127,22 +2245,13 @@ export default function AudioRetimer() {
         {bgSnapTrack && bgSnapTrack.fSyl && (
           <div className="field-help">f_syl = {bgSnapTrack.fSyl.toFixed(2)} Hz · {bgSnapTrack.events.length} bars</div>
         )}
-        <label className="flex items-center gap-2 text-xs text-neutral-300">
-          <input
-            type="checkbox"
-            className="accent-neutral-400"
-            checked={metronome.snap}
-            onChange={(e) => setMetronome(m => ({ ...m, snap: e.target.checked }))}
-          />
-          Snap sequencer items to the beat
-        </label>
         <Btn onClick={() => runTempoDetection('background')} disabled={!backgroundMono}>
           <Zap size={12} className="inline mr-1" />detect tempo
         </Btn>
         <div className="pt-2 border-t border-neutral-800">
           <Btn danger onClick={() => {
             setBackground(null); setBackgroundMono(null); setBackgroundSummary(null);
-            setBgSnapMethod('none'); setSettingsBackground(false);
+            setSettingsBackground(false);
           }}>
             <Trash2 size={12} className="inline mr-1" />remove background
           </Btn>
@@ -2152,10 +2261,16 @@ export default function AudioRetimer() {
   };
 
   const autoAlignSource = async (sourceId) => {
-    const src = sources.find(s => s.id === sourceId);
+    // Read the source live — this pass may have been queued a render or more
+    // ago, so `sources` in the closure could be stale.
+    const src = sourcesRef.current.find(s => s.id === sourceId);
     if (!src || !src.transcript) return;
     const provider = (typeof window !== 'undefined' && window.__retimerEmissionProvider)
       || localEmissionProvider;
+    // This pass covers the transcript as it stands now: clear the dirty flag.
+    // Any edit made while we run sets it again, and the finally re-aligns.
+    transcriptDirtyRef.current[sourceId] = false;
+    autoAlignRunningRef.current[sourceId] = true;
     setAutoAlignStatus(prev => ({ ...prev, [sourceId]: { state: 'running', message: 'Preparing CTC model…' } }));
     try {
       // Resample to 16 kHz mono. wav2vec2-base expects 16 kHz.
@@ -2189,6 +2304,11 @@ export default function AudioRetimer() {
       }));
     } catch (err) {
       setAutoAlignStatus(prev => ({ ...prev, [sourceId]: { state: 'error', message: `Auto-align failed: ${err.message}` } }));
+    } finally {
+      autoAlignRunningRef.current[sourceId] = false;
+      // If the transcript was edited while this pass ran, the alignment just
+      // produced is stale — queue another pass over the newer text.
+      if (transcriptDirtyRef.current[sourceId]) scheduleAutoAlign(sourceId);
     }
   };
 
@@ -2309,6 +2429,9 @@ export default function AudioRetimer() {
           const newClip = { id, name, nameIndex, userNamed: false, sourceId: src.id, sourceStart: a, sourceEnd: b, color, sourceTimes, handleOrigins: sourceTimes.map(() => 'auto'), volume: 1 };
           setClips(cs => [...cs, newClip]);
           setSelectedClipId(id);
+          // Preview the clip the moment it's defined — pass the object since
+          // `clips` state hasn't committed the new entry yet.
+          previewClip(id, undefined, newClip);
         }
       },
       onMouseLeave: () => {
@@ -2587,29 +2710,46 @@ export default function AudioRetimer() {
      instance is selected. Cheaper than a full sequence render because we run
      a single instance with smaller FFT, so it's snappy enough to feel live. */
 
+  // Instance preview must always play the MOST RECENT request. Vocoding takes
+  // long enough that a burst of edits can overlap: previewBusyRef serialises
+  // them, previewPendingRef holds only the latest request that arrived while
+  // busy, and the in-flight pass skips its own (now-stale) playback if a newer
+  // request superseded it. State is read from the *Ref mirrors so a pass that
+  // started one render ago still vocodes the current audio.
   const previewBusyRef = useRef(false);
+  const previewPendingRef = useRef(null);
   const previewInstance = async (instId) => {
-    if (previewBusyRef.current) return;
-    const inst = instances.find(i => i.id === instId);
-    if (!inst) return;
-    const clip = clips.find(c => c.id === inst.clipId);
-    if (!clip) return;
-    const src = srcOfClip(clip);
-    if (!src) return;
+    if (previewBusyRef.current) {
+      // A preview is mid-vocode — remember only the newest request; it runs
+      // when the current pass finishes (older queued requests are discarded).
+      previewPendingRef.current = instId;
+      return;
+    }
     previewBusyRef.current = true;
     try {
-      stopPlayback();
+      const inst = instancesRef.current.find(i => i.id === instId);
+      if (!inst) return;
+      const clip = clipsRef.current.find(c => c.id === inst.clipId);
+      if (!clip) return;
+      const src = clip.sourceId
+        ? sourcesRef.current.find(s => s.id === clip.sourceId) || sourcesRef.current[0]
+        : sourcesRef.current[0];
+      if (!src) return;
       const ctx = getAudioCtx();
       if (ctx.state === 'suspended') await ctx.resume();
       const sr = src.buffer.sampleRate;
       const mono = src.mono;
-      const absMap = buildTimeMap(inst, clip, instances, clips);
+      const absMap = buildTimeMap(inst, clip, instancesRef.current, clipsRef.current);
       const clipStartSamp = Math.max(0, Math.floor(clip.sourceStart * sr));
       const clipEndSamp = Math.min(mono.length, Math.ceil(clip.sourceEnd * sr));
       const clipSlice = mono.subarray(clipStartSamp, clipEndSamp);
       const clipStartSec = clipStartSamp / sr;
       const relMap = (t) => absMap(t) - clipStartSec;
       const seg = await phaseVocodeMono(clipSlice, sr, relMap, inst.targetDuration, { fftSize: 1024, overlap: 4 });
+      // A newer preview was requested while we vocoded — this audio is already
+      // stale. Skip playing it; the pending request runs in `finally`.
+      if (previewPendingRef.current !== null) return;
+      stopPlayback();
       const buf = ctx.createBuffer(1, seg.length, sr);
       buf.getChannelData(0).set(seg);
       const bufSrc = ctx.createBufferSource();
@@ -2624,6 +2764,12 @@ export default function AudioRetimer() {
       setPlaying(`inst:${instId}`);
     } finally {
       previewBusyRef.current = false;
+      // Run the most recent request that arrived while we were busy.
+      if (previewPendingRef.current !== null) {
+        const next = previewPendingRef.current;
+        previewPendingRef.current = null;
+        previewInstance(next);
+      }
     }
   };
 
@@ -2641,8 +2787,10 @@ export default function AudioRetimer() {
 
   /* ---------------- Clip preview (plays standalone) ---------------- */
 
-  const previewClip = async (clipId, fromSourceTime) => {
-    const clip = clips.find(c => c.id === clipId);
+  // clipObj lets callers preview a clip that isn't in `clips` state yet — e.g.
+  // a clip previewed in the same tick it's created (setClips hasn't committed).
+  const previewClip = async (clipId, fromSourceTime, clipObj) => {
+    const clip = clipObj || clips.find(c => c.id === clipId);
     if (!clip) return;
     const src = srcOfClip(clip);
     if (!src) return;
@@ -2851,13 +2999,22 @@ export default function AudioRetimer() {
   // Capture the render-input signature so manual renders also update the
   // auto-render baseline. If a manual render and auto-render happen to share
   // the same signature, auto-render won't trigger a redundant pass.
+  // Signature of every input that changes the rendered audio. The auto-render
+  // driver re-renders whenever this differs from the last baked signature, so
+  // anything that affects renderSequence()'s output MUST appear here:
+  //   - per-instance: clip, timing, stretch curve, mode, volume
+  //   - per-clip: source slice, t_i anchors (drive buildTimeMap), volume
+  //   - per-source: identity + volume
+  //   - metronome layer (gated on .on), vocoder settings
+  //   - background mix (gain + opt-in + which track), see renderSequence
+  // metronome.mute is deliberately absent — it silences live playback only.
   const computeRenderSig = () => JSON.stringify({
-    i: instances.map(i => [i.id, i.clipId, i.targetStart, i.targetDuration, i.stretch]),
-    c: clips.map(c => [c.id, c.sourceId, c.sourceStart, c.sourceEnd]),
-    s: sources.map(s => s.id),
-    m: [metronome.bpm, metronome.offsetSec, metronome.subdivisions, metronome.gain, metronome.on, metronome.mute],
+    i: instances.map(i => [i.id, i.clipId, i.targetStart, i.targetDuration, i.mode, i.volume, i.stretch]),
+    c: clips.map(c => [c.id, c.sourceId, c.sourceStart, c.sourceEnd, c.volume, c.sourceTimes]),
+    s: sources.map(s => [s.id, s.volume]),
+    m: [metronome.bpm, metronome.offsetSec, metronome.subdivisions, metronome.gain, metronome.on],
     v: vocoderSettings,
-    bg: backgroundGain,
+    bg: [backgroundGain, includeBackgroundInRender, includeBackgroundInRender && background ? background.duration : 0],
   });
 
   const renderSequence = async () => {
@@ -2941,6 +3098,28 @@ export default function AudioRetimer() {
       for (let i = 0; i < m.length && i < out.length; i++) out[i] += m[i] * g;
     }
 
+    // Mix the background track into the render when the user opts in (the
+    // "Include in render" toggle in the background settings). The background
+    // plays from t=0 at backgroundGain; if its sample rate differs from the
+    // render rate it's resampled with linear interpolation, matching the
+    // per-clip resample path above.
+    if (includeBackgroundInRender && backgroundMono && background && backgroundGain > 0) {
+      const bgRate = background.sampleRate;
+      if (bgRate === sr) {
+        for (let i = 0; i < backgroundMono.length && i < out.length; i++)
+          out[i] += backgroundMono[i] * backgroundGain;
+      } else {
+        const ratio = bgRate / sr;
+        for (let i = 0; i < out.length; i++) {
+          const sIdx = i * ratio;
+          const i0 = Math.floor(sIdx);
+          if (i0 >= backgroundMono.length - 1) break;
+          const frac = sIdx - i0;
+          out[i] += (backgroundMono[i0] * (1 - frac) + backgroundMono[i0 + 1] * frac) * backgroundGain;
+        }
+      }
+    }
+
     // Clip-soft to [-1, 1] using tanh-style if any peaks exceed.
     let peak = 0;
     for (let i = 0; i < out.length; i++) if (Math.abs(out[i]) > peak) peak = Math.abs(out[i]);
@@ -2969,7 +3148,7 @@ export default function AudioRetimer() {
     if (sources.length === 0 || instances.length === 0) return;
     if (computeRenderSig() === lastRenderedSigRef.current) return;
     renderSequence();
-  }, [autoRender, rendering, instances, clips, sources, metronome, vocoderSettings, backgroundGain]); // eslint-disable-line
+  }, [autoRender, rendering, instances, clips, sources, metronome, vocoderSettings, backgroundGain, includeBackgroundInRender, backgroundMono]); // eslint-disable-line
 
   // Export state
   const [exportFormat, setExportFormat] = useState('wav-16');
@@ -3113,14 +3292,17 @@ export default function AudioRetimer() {
   /* ---------------- Render ---------------- */
 
 
-  // flex-row-reverse: the options <aside> is second in the DOM but renders on
-  // the LEFT (matching micahs-colors' sidebar side); <main> fills the right.
+  // Responsive layout (ported from micahs-colors):
+  //   - desktop (md+): flex-row-reverse — the options <aside> is second in the
+  //     DOM but renders on the LEFT; <main> fills the rest.
+  //   - mobile / small portrait: flex-col — <main> on top, the options <aside>
+  //     stacked below it at a capped height, each scrolling internally.
   // Fonts / dark base / the VT323 face are defined in src/index.css.
   return (
-    <div className="flex flex-row-reverse h-screen overflow-hidden bg-neutral-950 text-neutral-100 font-mono">
+    <div className="flex flex-col md:flex-row-reverse h-screen overflow-hidden bg-neutral-950 text-neutral-100 font-mono">
       {/* Main pane — the content "preview window": sources, background track,
           sequencer and output stack and scroll here, divider-separated. */}
-      <main className="flex-1 min-w-0 flex flex-col overflow-hidden">
+      <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         {/* Input samples — scroll independently in the upper region. */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden divide-y divide-neutral-800">
 
@@ -3130,7 +3312,7 @@ export default function AudioRetimer() {
             return (
               <Section
                 key={src.id}
-                help="Drag empty area to define a clip · Click a clip to select & preview · Shift+click a clip to duplicate · Drag clip edges to trim · Drag a t_i line to retime input · Drag a clip out to add to sequencer · Scroll to zoom · Middle-drag or shift+scroll to pan. Snap, mode, transcript and delete are in the settings popup (gear)."
+                help="Drag empty area to define a clip · Click a clip to focus & preview it · Click the focused clip to add a time handle at that point · Shift+click a clip to duplicate · Drag clip edges to trim · Drag a t_i line to retime input · Double-click a t_i line to remove it · Drag a clip out to add to sequencer · Scroll to zoom · Middle-drag or shift+scroll to pan. Snap, mode, transcript and delete are in the settings popup (gear)."
                 title={
                   <span className="flex items-center gap-2">
                     <span className="inline-block w-2 h-4" style={{ background: src.color }} />
@@ -3196,7 +3378,7 @@ export default function AudioRetimer() {
         <div className="flex-shrink-0 max-h-[58%] overflow-y-auto overflow-x-hidden divide-y divide-neutral-800 border-t border-neutral-700">
 
           {/* Background */}
-          <Section title="Background Track" icon={Music} help="An optional reference track played alongside the output — useful for locking the retimed sequence to an existing song or beat. It is not part of the render; it has its own snap method and gain." right={
+          <Section title="Background Track" icon={Music} help="An optional reference track played alongside the output — useful for locking the retimed sequence to an existing song or beat. It has its own snap method and gain, and can optionally be mixed into the rendered output (see its settings)." right={
             background ? (
               <div className="flex items-stretch gap-1">
                 <Btn onClick={playBackgroundAlone} active={playing === 'background'} title="Preview background">
@@ -3252,7 +3434,7 @@ export default function AudioRetimer() {
           </Section>
 
           {/* Sequencer */}
-          <Section title="Sequencer" icon={Crosshair} help="Click a block to select & play · Shift+click to duplicate · Ctrl/Cmd+click to multi-select · Drag block to move (whole selection moves together) · Drag right edge to stretch · Drag a t_s line to retime output · Double-click a line to remove · Scroll to zoom · Middle-drag or shift+scroll to pan · Time handles are added in the input scrubber only" right={
+          <Section title="Sequencer" icon={Crosshair} help="Click a block to select & play · Shift+click to duplicate · Ctrl/Cmd+click to multi-select · Drag empty space to group-select (Shift/Ctrl/Cmd to add) · Drag block to move (whole selection moves together) · Drag right edge to stretch · Drag a t_s line to retime output · Double-click a line to remove · Scroll to zoom · Middle-drag or shift+scroll to pan · Time handles are added in the input scrubber only" right={
             <div className="flex items-center gap-2">
               <Btn onClick={() => setSeqView({ start: 0, end: sequenceDuration })}>
                 fit
@@ -3274,7 +3456,9 @@ export default function AudioRetimer() {
               selectedInstanceId={selectedInstanceId}
               selectedInstanceIds={selectedInstanceIds}
               setSelectedInstanceId={setSelectedInstanceId}
+              setSelectedInstanceIds={setSelectedInstanceIds}
               metronome={metronome}
+              metronomeSnap={metronomeSnap}
               playheadSec={playing === 'sequence' ? playheadSec : null}
               onInstanceMove={onInstanceMove}
               onInstanceResize={onInstanceResize}
@@ -3360,7 +3544,7 @@ export default function AudioRetimer() {
       {/* Options sidebar — a distinct slab on the left (micahs-colors layout).
           A fixed-width header carries the app title + transport; the options
           panels scroll below it, divider-separated. */}
-      <aside className="w-[320px] flex-shrink-0 flex flex-col border-r border-neutral-800 bg-neutral-900 shadow-2xl z-10 overflow-hidden">
+      <aside className="w-full md:w-[320px] flex-shrink-0 min-h-0 max-h-[45vh] md:max-h-none flex flex-col border-t md:border-t-0 md:border-r border-neutral-800 bg-neutral-900 shadow-2xl z-10 overflow-hidden">
         <div className="flex items-center justify-between gap-2 flex-shrink-0 px-3 py-2 border-b border-neutral-800">
           <div className="flex items-baseline gap-2 min-w-0">
             <h1 className="app-title truncate">
