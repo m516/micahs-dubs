@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+npm-debug.log*
+
+# CTC assets (wav2vec2 model + ORT WASM) under public/models/ and public/ort/
+# are committed to the repo so it is fully self-contained — see README.
+# `npm run fetch-ctc` regenerates them if needed.
+
+# Local experiments scratch space
+.experiments/

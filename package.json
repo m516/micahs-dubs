@@ -1,0 +1,26 @@
+{
+  "name": "audio-retimer",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Sequencer-based audio retiming app — chop up samples and mix them around, like a non-interactive DJ.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "fetch-models": "node scripts/fetch-speech-assets.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.2.0",
+    "@tailwindcss/vite": "^4.3.0",
+    "hyphen": "^1.14.1",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.3.0",
+    "vite": "^6.0.7"
+  }
+}

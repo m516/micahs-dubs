@@ -1,0 +1,129 @@
+@import "tailwindcss";
+
+/* VT323 — the pixel font shared with the micahs-colors app. Self-hosted from
+   src/assets/fonts so nothing is fetched from a CDN at runtime. */
+@font-face {
+  font-family: 'VT323';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./assets/fonts/VT323-Regular.ttf') format('truetype');
+}
+
+@theme {
+  /* One pixel font for everything — body text and the display heading. */
+  --font-sans: 'VT323', ui-monospace, monospace;
+  --font-mono: 'VT323', ui-monospace, monospace;
+
+  /* Text scale + line-heights copied from micahs-colors' @theme verbatim:
+     VT323 is a pixel font that reads better a touch larger with very tight
+     leading. (Multi-line fields override the leading via .field-input.) */
+  --text-xs: 1.0rem;   --text-xs--line-height: 0.7;
+  --text-sm: 1.1rem;   --text-sm--line-height: 0.7;
+  --text-base: 1.2rem; --text-base--line-height: 1;
+  --text-lg: 1.5rem;   --text-lg--line-height: 1;
+  --text-2xl: 1.875rem; --text-2xl--line-height: 1;
+
+  /* Brutalist: every corner is square. Zeroing the radius tokens neutralises
+     every rounded-* utility in the markup without editing the markup. */
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+}
+
+@layer base {
+  /* Paint the dark theme from the first parse so there's no white flash
+     before React mounts. neutral-950 (#0a0a0a) is the app's base ink. */
+  html, body, #root {
+    background: #0a0a0a;
+    color: #e7e5e4;
+  }
+  body { margin: 0; }
+  :root {
+    --font-mono: 'VT323', ui-monospace, monospace;
+    --font-mono-display: 'VT323', ui-monospace, monospace;
+  }
+}
+
+/*
+ * UI element styles, ported from the micahs-colors design system: one class
+ * per kind of element, named by the role it plays in the UI (not how it
+ * looks). The JSX then reads as a list of UI roles, and a tweak to all of,
+ * say, the field labels is a one-line change here. Visually-identical roles
+ * share a declaration via comma selectors.
+ */
+@layer components {
+  /* Panel header — "Clips", "Metronome", "Sequencer", "Output"… */
+  .panel-title {
+    @apply flex items-center gap-1.5 text-sm font-bold uppercase tracking-widest text-neutral-200;
+  }
+
+  /* Inline control label — sits to the left of its control in a row. Kept
+     subdued so the eye lands on values and headers, not the label text. */
+  .field-label {
+    @apply text-xs font-bold uppercase tracking-widest text-neutral-500;
+  }
+
+  /* Text / number inputs and dropdowns — micahs-colors' .field-input exactly:
+     text-xs + p-1.5, inheriting the tight xs leading (0.7) so the box height
+     matches micahs. Multi-line fields opt into looser leading themselves. */
+  .field-input,
+  .field-select {
+    @apply text-xs p-1.5 bg-neutral-950 border border-neutral-700 text-neutral-100
+           transition-all focus:outline-hidden focus:ring-1 focus:ring-neutral-500/50;
+  }
+  .field-select { @apply appearance-none cursor-pointer; }
+
+  /* Range slider — the thumb pseudo-elements are too long to inline. The
+     thumb is neutral (monochrome chrome, micahs-colors style) — colour is
+     reserved for the content (waveforms, clips). */
+  .field-range {
+    @apply w-full h-1.5 appearance-none cursor-pointer bg-neutral-950
+      [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-2.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:bg-neutral-400
+      [&::-moz-range-thumb]:w-2.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:bg-neutral-400 [&::-moz-range-thumb]:border-none [&::-moz-range-track]:bg-transparent;
+  }
+
+  /* Push-button — compact, square, bordered, with the uppercase bold label
+     micahs-colors uses on its controls. Selection/danger colours are applied
+     inline by the Btn component since they depend on state. */
+  .btn {
+    @apply px-2 py-0.5 text-xs font-bold uppercase tracking-tight border transition-colors;
+  }
+
+  /* One segment of a multi-option picker — micahs-colors' .segment-button. */
+  .segment-button {
+    @apply flex-1 py-1 text-xs font-bold uppercase tracking-tighter transition-colors;
+  }
+
+  /* Hairline between stacked panels in a pane. */
+  .panel-divider { @apply h-px w-full bg-neutral-800; }
+
+  /* App name in the sidebar header. */
+  .app-title {
+    @apply text-sm font-bold uppercase tracking-widest text-neutral-200;
+  }
+
+  /* Helper / instruction / status text — dim, small, the quiet voice under
+     a control or panel. */
+  .field-help {
+    @apply text-xs text-neutral-500 leading-relaxed;
+  }
+}
+
+/* Chasing-lines border shown around a scrubber while its audio is being
+   processed (transcription / auto-alignment) — four marching-dash edges. */
+@keyframes scrubber-chase {
+  to { background-position: 24px 0, -24px 100%, 0 -24px, 100% 24px; }
+}
+.scrubber-processing {
+  background:
+    linear-gradient(90deg, var(--color-neutral-300) 50%, transparent 0) 0 0 / 24px 2px repeat-x,
+    linear-gradient(90deg, var(--color-neutral-300) 50%, transparent 0) 0 100% / 24px 2px repeat-x,
+    linear-gradient(0deg, var(--color-neutral-300) 50%, transparent 0) 0 0 / 2px 24px repeat-y,
+    linear-gradient(0deg, var(--color-neutral-300) 50%, transparent 0) 100% 0 / 2px 24px repeat-y;
+  animation: scrubber-chase 0.6s linear infinite;
+}
